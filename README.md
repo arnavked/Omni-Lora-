@@ -7,7 +7,7 @@
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
 ![Architecture](https://img.shields.io/badge/Architecture-PEFT%20%2F%20LoRA-purple)
 ![Quantization](https://img.shields.io/badge/Quantization-4--bit%20NF4-green)
-![License](https://img.shields.io/badge/License-MIT-gray)
+
 
 
 ---
