@@ -13,7 +13,7 @@
 ---
 
 
-## ⚡ Why Omni-LoRA?
+##  Why Omni-LoRA?
 
 
 Modern LLM applications often require multiple behavioral modes (e.g., professional, creative, casual) while running on constrained GPU memory. Reloading separate models for each task is inefficient and impractical in production systems.
