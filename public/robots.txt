@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+# The interactive demo is a static front end. Model inference is not hosted here.

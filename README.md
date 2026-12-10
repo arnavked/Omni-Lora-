@@ -1,222 +1,228 @@
 # Omni-LoRA Assistant
 
+**One base model. Every personality.** Omni-LoRA keeps a single 4-bit quantized Qwen2.5-7B resident and hot-swaps lightweight LoRA adapters at runtime — Executive, Pirate, and Bestie — without reloading the 14 GB checkpoint.
 
-**Omni-LoRA Assistant demonstrates real-time LoRA hot-swapping for multi-persona inference on a single quantized LLM, enabling dynamic behavioral control without reloading the base model.**
+[![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![PEFT](https://img.shields.io/badge/PEFT-LoRA-8b5cf6)](https://huggingface.co/docs/peft)
+[![Quantization](https://img.shields.io/badge/Quantization-4--bit%20NF4-22d3ee)](https://huggingface.co/docs/bitsandbytes)
+[![Vercel](https://img.shields.io/badge/Web-Vercel-000000?logo=vercel)](https://vercel.com/)
+[![License](https://img.shields.io/badge/License-MIT-34d399)](LICENSE)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/arnavked/Omni-Lora-/blob/main/Omni_Lora.ipynb)
 
-
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
-![Architecture](https://img.shields.io/badge/Architecture-PEFT%20%2F%20LoRA-purple)
-![Quantization](https://img.shields.io/badge/Quantization-4--bit%20NF4-green)
-
-
-
----
-
-
-##  Why Omni-LoRA?
-
-
-Modern LLM applications often require multiple behavioral modes (e.g., professional, creative, casual) while running on constrained GPU memory. Reloading separate models for each task is inefficient and impractical in production systems.
-
-
-**Omni-LoRA solves this by:**
-* **Single Base Model:** Sharing one quantized base model instance across all personas.
-* **Runtime Hot-Swapping:** Dynamically switching LoRA adapters at runtime during inference.
-* **Memory Optimization:** Reducing VRAM usage by >90% compared to full fine-tuning.
-* **Multi-Tenancy:** Enabling multi-persona deployment from a single model instance.
-
-
-This project functions as a Proof-of-Concept for **systems-level LLM optimization**, focusing on inference efficiency rather than just generation quality.
-
+[**Web showcase**](#-web-showcase--vercel) · [**Run in Colab**](https://colab.research.google.com/github/arnavked/Omni-Lora-/blob/main/Omni_Lora.ipynb) · [**Report an issue**](https://github.com/arnavked/Omni-Lora-/issues)
 
 ---
 
+## Why Omni-LoRA?
 
-## 🏗️ System Architecture
+Serving multiple personalities usually means serving multiple fine-tuned checkpoints: more VRAM, more cold starts, and a separate GPU bill per behavior. Omni-LoRA decouples *knowledge* from *behavior*.
 
+- **One backbone.** Qwen2.5-7B is loaded once, frozen, and quantized to 4-bit NF4.
+- **Three adapters.** ~0.1% of parameters are trainable; each persona is a small set of LoRA weights.
+- **Runtime hot-swap.** `model.set_adapter(name)` changes behavior between requests. The base model stays in memory.
+- **Intent-aware decoding.** A lightweight intent check allocates 96–512 new tokens per request and selects the persona's sampling policy.
 
-The system utilizes an adapter-based architecture to decouple the base knowledge (Qwen 2.5) from behavioral alignment (LoRA Adapters).
+This is a **systems proof-of-concept** for efficient PEFT deployment, not a production persona product. See [Limitations](#-limitations).
+
+---
+
+## What's in the repo
+
+| Path | What it is |
+| --- | --- |
+| `app.py` | Standalone Gradio app: loads the model, attaches adapters, trains (optional), and serves the streaming UI. |
+| `Omni_Lora.ipynb` | Colab walkthrough. Uses the same engine and UI as `app.py`, step by step. |
+| `src/` | The Vercel-deployable Vite + React + TypeScript showcase with an interactive demo. |
+| `requirements.txt` | Python dependencies for inference and training. |
+| `vercel.json` | Explicit Vite build settings for Vercel. |
+
+> The browser demo is **simulated** so it works without a GPU. Real inference happens in `app.py` or the notebook.
+
+---
+
+## Architecture
 
 ```mermaid
 graph TD
-    subgraph Client ["🖥️ Client Layer"]
-        User([User Prompt]) --> UI[Gradio Interface]
+    subgraph Client["Client layer"]
+        User([User prompt]) --> UI[Gradio / web UI]
     end
 
-    subgraph Logic ["🧠 Orchestration Layer"]
-        UI --> Processor{Request Processor}
-        Processor -->|Analyze| Intent[Intent Detector]
-        Processor -->|Calculate| Budget[Token Budget Allocator]
-        Intent & Budget --> Manager[Adapter Controller]
+    subgraph Orchestration["Orchestration layer"]
+        UI --> Processor{Request processor}
+        Processor -->|classify| Intent[Intent detector]
+        Processor -->|allocate| Budget[Token budget]
+        Intent --> Controller[Adapter controller]
+        Budget --> Controller
     end
 
-    subgraph Inference ["⚡ Inference Engine"]
-        Manager -->|Hot-Swap| ActiveAdapter[Active LoRA Adapter]
-        BaseModel["Qwen 2.5 Base Model<br/>(4-bit Quantized / Frozen)"] -.->|Backbone| Combined
-        ActiveAdapter -.->|Weights| Combined[Merged Inference State]
-        Combined --> Stream[TextIteratorStreamer]
+    subgraph Inference["Inference engine"]
+        Controller -->|set_adapter| Active[Active LoRA adapter]
+        Base["Qwen2.5-7B<br/>4-bit NF4 · frozen"] -.->|backbone| Merged[Merged forward pass]
+        Active -.->|weights| Merged
+        Merged --> Stream[TextIteratorStreamer]
     end
 
-    Stream -->|Real-time Token Stream| UI
+    Stream -->|token stream| UI
 ```
 
-- System Architecture :  The system utilizes a Disaggregated Memory Architecture, separating the heavy base model from lightweight behavioral adapters.
-
-- Orchestration Layer: Parallel processes handle intent classification and token budgeting to minimize latency before inference begins.
-
-- Inference Engine: The Adapter Controller overlays active LoRA weights onto the frozen Qwen 2.5 backbone. This allows switching personas in milliseconds without reloading the 14GB+ base model.
-
-
-## 🛠 Engineering Highlights
-
-<details>
-<summary><b>⚡ Efficient Quantization</b></summary>
-
-- Uses 4-bit NF4 quantization via `bitsandbytes`
-- Runs a 7B model in **< 6GB VRAM**
-- Compatible with consumer GPUs (T4 / L4)
-
-</details>
-
-<details>
-<summary><b>🔁 Runtime LoRA Composition</b></summary>
-
-- Instant adapter switching using `model.set_adapter()`
-- No base model reload required
-- Zero inference downtime
-
-</details>
-
-<details>
-<summary><b>📡 Streaming Inference</b></summary>
-
-- Uses `TextIteratorStreamer`
-- Background-threaded generation
-- Token-by-token UI updates
-
-</details>
-
-<details>
-<summary><b>🧠 Training Stability</b></summary>
-
-- Gradient checkpointing enabled
-- Input gradients activated
-- Stable low-memory fine-tuning
-
-</details>
-
-<details>
-<summary><b>📊 Resource Management</b></summary>
-
-- Intent-based token budgeting
-- Persona-dependent sampling policies
-- Compute allocated by task complexity
-
-</details>
-
-## 🚀 Key Features
-
-| Feature | Description |
-|-------|------------|
-| 🔄 LoRA Hot-Swapping | Switch personas instantly without reloading the model |
-| ⚡ 4-bit Quantization | Run large models on consumer GPUs |
-| 🧠 Intent Detection | Adaptive token budgeting |
-| 📡 Streaming Output | Real-time generation |
-| 🎭 Multi-Persona Control | Different personalities from one base model |
-
-🧪 Adapter-Level Fine-Tuning
-
-
-Parameter Efficient: Fine-tunes only LoRA parameters (≈0.1% of total model size).
-Frozen Backbone: The Qwen 2.5 base model remains frozen to prevent catastrophic forgetting.
-Multi-Adapter Training: Demonstrates training loop for multiple distinct adapters within a single runtime session.
-
-
-
-## ⚙️ Configuration & Personalities
-
-The system manages distinct inference parameters for each LoRA adapter to match the intended use case.
-
-| Persona    | Purpose                                   | Sampling        | Temperature |
-|-----------|-------------------------------------------|-----------------|-------------|
-| Executive | Professional, concise, legal-safe responses | Off (Greedy)    | 0.2         |
-| Pirate    | Creative roleplay, heavy styling           | On              | 0.6         |
-| Bestie    | Casual, conversational, Gen-Z slang        | On              | 0.6         |
-
-
-
-
-## 📦 Installation & Usage
-
-> This project follows a sequential execution flow and is ideal for **Jupyter Notebooks** or **Google Colab**.  
-> It is optimized for low-memory GPUs using 4-bit quantization.
+1. **Client** collects the prompt and the selected persona.
+2. **Orchestration** classifies intent, allocates a token budget, and selects the adapter.
+3. **Inference** runs the frozen backbone with the active adapter and streams tokens back without a model reload.
 
 ---
 
-### 🧩 Prerequisites
+## Personas & decoding policy
 
-| Requirement | Details |
-|------------|--------|
-| 🖥 GPU | NVIDIA T4 (16GB) or higher recommended |
-| 🐍 Python | 3.10+ |
-| 📚 Libraries | `transformers`, `peft`, `bitsandbytes`, `accelerate`, `gradio`, `datasets` |
+| Persona | Adapter | Voice | Decoding | Budget |
+| --- | --- | --- | --- | --- |
+| 🎩 Executive | `executive_mode` | Concise, decisive, legal-safe | Greedy (`do_sample=False`) | 96–512 tokens by intent |
+| 🏴‍☠️ Pirate | `pirate_mode` | Bold, nautical, theatrical | Sampled (temperature 0.6, top-p 0.92) | 96–512 tokens by intent |
+| 💬 Bestie | `bestie_mode` | Casual, friendly, Gen-Z | Sampled (temperature 0.6, top-p 0.92) | 96–512 tokens by intent |
+
+Intent mapping: `fact → 96`, `code → 256`, `general → 256`, `email → 512`.
 
 ---
 
-### ⚡ Quick Start
+## Quickstart
 
-#### 1️⃣ Clone the Repository
+### Option A — Google Colab (fastest)
+
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/arnavked/Omni-Lora-/blob/main/Omni_Lora.ipynb)
+
+1. Open the notebook.
+2. Set **Runtime → Change runtime type → T4 GPU**.
+3. Run the four cells. Training takes a few minutes on a 1% data slice.
+4. The last cell launches the Gradio UI with a shareable link.
+
+### Option B — Local GPU
+
 ```bash
 git clone https://github.com/arnavked/Omni-Lora-.git
 cd Omni-Lora-
-```
+python -m venv .venv
 
-2️⃣ Install Dependencies
-```bash
-pip install -U transformers accelerate peft bitsandbytes gradio datasets
-```
+# Windows: .venv\Scripts\activate
+source .venv/bin/activate
 
-3️⃣ Run the Application
-```bash
+pip install -r requirements.txt
 python app.py
 ```
 
-### 🧪 Optional (Colab Users)
+Requirements: NVIDIA GPU with ~16 GB VRAM, Python 3.10+, a CUDA build of PyTorch. The first run downloads the Qwen2.5-7B checkpoint.
 
-- If running on Google Colab: !pip install -U transformers accelerate peft bitsandbytes gradio datasets
+### Train the adapters
 
-- Make sure GPU is enabled:
+```bash
+python app.py --train          # train, save to ./adapters, then launch
+python app.py --train --share  # also create a temporary public link
+```
 
-- Runtime → Change runtime type → GPU
+Saved adapters live in `./adapters/<persona>/` and are loaded automatically on later runs. Without `--train` and without saved adapters, the app launches with fresh identity adapters — the personas still differ through their system prompts, but they are **not fine-tuned**.
 
-### 📌 Notes
+### CLI flags
 
-- First launch may take time due to model and adapter downloads
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--model` | `Qwen/Qwen2.5-7B-Instruct` | Base model id (or `OMNI_MODEL_ID`). |
+| `--train` | off | Train all three adapters before launching. |
+| `--adapters-dir` | `adapters` | Directory containing one subdirectory per adapter. |
+| `--no-4bit` | off | Disable NF4 (CPU/debug; a 7B model is very slow). |
+| `--share` | off | Create a temporary Gradio share link. |
+| `--host` / `--port` | `127.0.0.1` / `7860` | Bind address. |
 
-- LoRA adapters are hot-swapped at runtime without reloading the base model
+---
 
-- Streaming responses begin immediately after generation starts
+## Web showcase → Vercel
 
-## 🔮 Roadmap
+The `src/` app is a fully static Vite + React + TypeScript site with a persona playground, architecture diagram, metrics, quickstart, and FAQ. It is designed to deploy on Vercel in one import.
 
--  State Persistence: Implement save/load logic to persist adapters independently from the base model.
+```bash
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # type-check + production bundle in dist/
+npm run preview  # preview the production build
+```
 
--  API Deployment: Wrap the inference engine in a FastAPI/Flask service for multi-tenant usage.
+### Deploy
 
--  Adapter Marketplace: Create a plugin architecture for loading external LoRA weights.
+1. Push the repo to GitHub.
+2. Go to [vercel.com/new](https://vercel.com/new) and import `arnavked/Omni-Lora-`.
+3. Framework preset: **Vite** (already pinned in `vercel.json`).
+   - Build command: `npm run build`
+   - Output directory: `dist`
+4. Deploy. No environment variables are required.
 
--   Batching Optimization: Implement continuous batching for handling concurrent requests across different personas.
+Or from the CLI:
 
--  RLHF Integration: Apply Reinforcement Learning from Human Feedback on individual adapters.
+```bash
+npm i -g vercel
+vercel --prod
+```
 
-## 🎯 Who is this for?
+**Why the model doesn't run on Vercel:** Vercel serves the static front end and short-lived functions. CUDA inference needs a GPU host (Colab, a Hugging Face Space, RunPod, or your own server). The playground is intentionally client-side and labeled as simulated. To go live, point the playground at your GPU API (see the roadmap).
 
-- [ ] ML Engineers building multi-tenant, memory-constrained LLM systems.
+---
 
-- [ ] LLM Infrastructure Developers looking for efficient deployment patterns.
+## Engineering notes
 
-- [ ] Researchers exploring PEFT (Parameter-Efficient Fine-Tuning) deployment strategies.
+- **Quantization** — 4-bit NF4 with double quantization via `bitsandbytes`; compute dtype is fp16. The quantized 7B model fits in under 6 GB of VRAM in practice, leaving headroom for activations and KV cache on a 16 GB T4/L4.
+- **Adapter switching** — PEFT keeps the backbone frozen. `set_adapter()` flips which adapter is active for the next forward pass; no checkpoint is reloaded or merged permanently.
+- **Streaming** — `TextIteratorStreamer` plus a background generation thread; the UI receives token-by-token updates.
+- **Training stability** — gradient checkpointing, input gradients enabled, batch size 1 with gradient accumulation, and per-adapter training in a single runtime session.
+- **Memory savings** — the >90% figure compares adapter tuning against full fine-tuning (which needs weights, gradients, and optimizer states). Treat it as a design target, not a benchmark; measure peak VRAM on your own hardware.
 
-- [ ] Startups building persona-driven assistants requiring low operational costs.
+---
 
+## Project structure
 
+```text
+Omni-Lora-/
+├── app.py                  # Gradio app + model/training engine
+├── Omni_Lora.ipynb         # Colab walkthrough
+├── requirements.txt
+├── index.html              # Vite entry (web showcase)
+├── package.json
+├── vercel.json
+├── public/
+│   └── favicon.svg
+└── src/
+    ├── App.tsx             # page composition
+    ├── styles.css          # design system
+    ├── components/
+    │   ├── Playground.tsx  # simulated persona playground
+    │   ├── Sections.tsx    # architecture, features, metrics, FAQ
+    │   ├── StackVisual.tsx # hero model stack
+    │   └── Icons.tsx
+    └── lib/
+        └── personas.ts     # persona copy + demo response engine
+```
+
+---
+
+## Limitations
+
+- **Demo ≠ model.** The web playground uses authored responses so it can run on Vercel. It does not call a model.
+- **Persona quality is a demo.** The notebook trains each adapter for one epoch on 1% of `openassistant-guanaco`. That is enough to prove hot-swapping, not to produce production personas.
+- **Single-request concurrency.** The Gradio queue runs one generation at a time; continuous batching is on the roadmap.
+- **No adapter persistence on the web.** The browser has no access to the GPU or the saved weights.
+- **Measure your own memory.** VRAM numbers depend on context length, batch size, and CUDA/driver versions.
+
+---
+
+## Roadmap
+
+- [ ] Persist and version adapters independently from the base checkpoint.
+- [ ] FastAPI inference service with per-persona routing.
+- [ ] Adapter marketplace / plugin loader.
+- [ ] Continuous batching for concurrent personas.
+- [ ] Per-adapter RLHF and evaluation harness.
+- [ ] Wire the web playground to a live GPU endpoint.
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).
+
+Built by [@arnavked](https://github.com/arnavked). If this project is useful, a star helps.
