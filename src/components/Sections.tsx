@@ -10,6 +10,7 @@ import {
   Cpu,
   Gauge,
   Github,
+  Globe,
   Layers,
   Lock,
   Refresh,
@@ -88,7 +89,7 @@ export function Architecture() {
               <span className="serif">One heavy backbone.</span>
             </>
           }
-          copy="Base knowledge and behavior are decoupled. The 7B backbone stays loaded and frozen while a small set of adapter weights decides who answers."
+          copy="Base knowledge and behavior are decoupled. The local Gradio stack keeps one frozen 7B backbone resident and swaps adapters; the hosted playground routes the same personas through a managed API."
         />
 
         <div className="arch" data-reveal>
@@ -138,7 +139,7 @@ export function Architecture() {
           <div>
             <Gauge size={15} />
             <span>
-              <b>Budgeted decoding.</b> Factual questions get 96 tokens; drafts get 512.
+              <b>Budgeted decoding.</b> Factual questions get 320 tokens; code gets 1,400.
             </span>
           </div>
         </div>
@@ -183,8 +184,8 @@ const FEATURES = [
   {
     icon: <Gauge size={18} />,
     title: "Intent-aware budgets",
-    body: "A lightweight intent classifier allocates 96–512 new tokens per request instead of one blanket limit.",
-    stat: "96 → 512",
+    body: "A lightweight intent classifier allocates 320–1,400 new tokens per request instead of one blanket limit.",
+    stat: "320 → 1,400",
     wide: false,
   },
   {
@@ -416,8 +417,8 @@ export function Metrics() {
             numbers.
           </span>
           <span>
-            <Shield size={14} /> Quality depends on adapter training data — this repo is a
-            mechanism demo.
+            <Shield size={14} /> Quality depends on adapter training data — the self-hosted adapter
+            path is a mechanism demo.
           </span>
         </div>
       </div>
@@ -433,7 +434,15 @@ const REPO = "https://github.com/arnavked/Omni-Lora-";
 const NOTEBOOK = `${REPO}/blob/main/Omni_Lora.ipynb`;
 const COLAB = `https://colab.research.google.com/github/arnavked/Omni-Lora-/blob/main/Omni_Lora.ipynb`;
 
-function CommandBlock({ lines, label }: { lines: string[]; label: string }) {
+function CommandBlock({
+  lines,
+  label,
+  showPrompt = true,
+}: {
+  lines: string[];
+  label: string;
+  showPrompt?: boolean;
+}) {
   const [copied, setCopied] = useState(false);
 
   const copy = async () => {
@@ -458,7 +467,9 @@ function CommandBlock({ lines, label }: { lines: string[]; label: string }) {
       <pre>
         {lines.map((line, index) => (
           <div key={index} className="command__line">
-            <span className="command__prompt">{line.startsWith("#") ? "" : "$"}</span>
+            <span className="command__prompt">
+              {!showPrompt || line.startsWith("#") ? "" : "$"}
+            </span>
             <code className={line.startsWith("#") ? "is-comment" : ""}>{line}</code>
           </div>
         ))}
@@ -480,7 +491,7 @@ const TRAIN_COMMANDS = [
 ];
 
 export function Quickstart() {
-  const [tab, setTab] = useState<"local" | "colab">("local");
+  const [tab, setTab] = useState<"local" | "colab" | "deploy">("local");
 
   return (
     <section className="section" id="quickstart">
@@ -492,10 +503,10 @@ export function Quickstart() {
             <>
               From clone to chat
               <br />
-              <span className="serif">in one GPU session.</span>
+              <span className="serif">in one session.</span>
             </>
           }
-          copy="The real pipeline needs a GPU. Use Colab for the fastest path, or run it locally with a CUDA-capable card."
+          copy="Run the LoRA stack on your own GPU, open it in Colab, or deploy the live Groq-powered playground to Vercel."
         />
 
         <div className="start" data-reveal>
@@ -519,6 +530,15 @@ export function Quickstart() {
               >
                 <BoltCircle size={14} /> Google Colab
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={tab === "deploy"}
+                className={tab === "deploy" ? "is-active" : ""}
+                onClick={() => setTab("deploy")}
+              >
+                <Globe size={14} /> Vercel + Groq
+              </button>
             </div>
 
             {tab === "local" ? (
@@ -530,7 +550,7 @@ export function Quickstart() {
                   PyTorch. First launch downloads the Qwen2.5-7B checkpoint.
                 </p>
               </div>
-            ) : (
+            ) : tab === "colab" ? (
               <div className="start-panel">
                 <ol className="colab-steps">
                   <li>
@@ -561,6 +581,55 @@ export function Quickstart() {
                 <p className="start-note">
                   Runtime → Change runtime type → T4 GPU. The full flow fits comfortably in the
                   free tier's memory budget.
+                </p>
+              </div>
+            ) : (
+              <div className="start-panel">
+                <ol className="colab-steps">
+                  <li>
+                    <span>1</span>
+                    <div>
+                      <b>Import the repository</b>
+                      <p>
+                        Open vercel.com/new and select arnavked/Omni-Lora-. The Vite preset is
+                        pinned in vercel.json.
+                      </p>
+                    </div>
+                  </li>
+                  <li>
+                    <span>2</span>
+                    <div>
+                      <b>Add the API key</b>
+                      <p>
+                        Project → Settings → Environment Variables → <code>GROQ_API_KEY</code>.
+                        Apply it to Production and Preview.
+                      </p>
+                    </div>
+                  </li>
+                  <li>
+                    <span>3</span>
+                    <div>
+                      <b>Deploy</b>
+                      <p>
+                        Vercel builds the Vite site and the <code>/api/chat</code> edge function
+                        automatically.
+                      </p>
+                    </div>
+                  </li>
+                </ol>
+                <CommandBlock
+                  label="environment variables"
+                  showPrompt={false}
+                  lines={[
+                    "# required",
+                    "GROQ_API_KEY=gsk_...",
+                    "# optional model override",
+                    "GROQ_MODEL=llama-3.3-70b-versatile",
+                  ]}
+                />
+                <p className="start-note">
+                  The key is read only inside the edge function and never reaches the browser.
+                  Change models with an env var — no code change or redeploy of the client.
                 </p>
               </div>
             )}
@@ -595,8 +664,9 @@ export function Quickstart() {
             <div className="start-side__note">
               <Sparkles size={15} />
               <p>
-                Deploying the front end? This site is a static Vite build, ready for Vercel. The
-                model itself needs a GPU host.
+                <b>Hosted playground:</b> Vite front end plus one edge function on Vercel.
+                <br />
+                <b>LoRA stack:</b> a GPU host running app.py or the notebook.
               </p>
             </div>
           </aside>
@@ -612,8 +682,8 @@ export function Quickstart() {
 
 const FAQS = [
   {
-    q: "Does this website run the model?",
-    a: "No. The playground is a browser-side simulation so you can feel the three voices without a GPU. The actual pipeline runs Qwen2.5-7B with three PEFT adapters in the Gradio app or the notebook.",
+    q: "What powers the live playground?",
+    a: "The browser streams from a Vercel edge function that calls Groq's OpenAI-compatible API with a persona-specific system prompt. The API key stays on the server. The local app.py and notebook run the LoRA hot-swap stack on a GPU instead.",
   },
   {
     q: "How does adapter hot-swapping actually work?",
@@ -621,19 +691,19 @@ const FAQS = [
   },
   {
     q: "Are the personas production quality?",
-    a: "Treat this repo as a systems proof-of-concept. The notebook trains each adapter briefly on a 1% slice of openassistant-guanaco to demonstrate the mechanism. Real personas need curated data and a proper evaluation loop.",
+    a: "The hosted personas run on a production model with carefully written system prompts, so answers are reliable. Persona fidelity is only as strong as the prompt. The LoRA adapters are a systems demo trained briefly on a 1% slice of openassistant-guanaco — real adapters need curated data and an evaluation loop.",
   },
   {
-    q: "Why 4-bit NF4 and a 7B model?",
-    a: "NF4 quantization cuts weight memory roughly 4× versus fp16, which brings a 7B model under 6 GB. That fits a 16 GB T4/L4 while leaving headroom for activations and the KV cache.",
+    q: "Which model does the playground use?",
+    a: "llama-3.3-70b-versatile by default. Set the GROQ_MODEL environment variable to any chat model available on your Groq account, then redeploy. The model id is resolved on the server, so no client code changes.",
   },
   {
     q: "Can the inference server be deployed on Vercel?",
-    a: "Not directly — Vercel runs static front ends and short-lived functions, not CUDA inference. Deploy this site on Vercel and put the model behind a GPU host such as a Hugging Face Space, RunPod, or a Colab tunnel, then call it from the playground.",
+    a: "Yes for this architecture: Vercel serves the Vite front end and the /api/chat edge function that proxies Groq, so inference streams without a GPU host. Running the 7B LoRA model itself still needs a GPU host such as a Hugging Face Space, RunPod, or your own server.",
   },
   {
     q: "What would you build next?",
-    a: "The roadmap in the README covers persisted adapters, a FastAPI inference service, an adapter marketplace, continuous batching, and per-adapter RLHF. The API layer is the natural next step for multi-tenant use.",
+    a: "The roadmap covers persisted adapters, a FastAPI inference service, an adapter marketplace, continuous batching, and per-adapter evaluation. The hosted path could also add conversation storage, per-user rate limits, and usage analytics.",
   },
 ];
 
@@ -652,7 +722,7 @@ export function FAQ() {
                 <span className="serif">fine print.</span>
               </>
             }
-            copy="What runs where, what the demo fakes, and what to measure before you quote a number."
+            copy="What runs where, where the API key lives, and what to measure before you quote a number."
           />
           <a className="btn btn--ghost" href={REPO} target="_blank" rel="noreferrer">
             <Github size={15} /> Ask on GitHub

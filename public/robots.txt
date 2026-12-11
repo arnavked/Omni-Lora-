@@ -1,4 +1,5 @@
 User-agent: *
 Allow: /
 
-# The interactive demo is a static front end. Model inference is not hosted here.
+# The hosted playground streams from a server-side proxy.
+# No API keys or model weights are served from this origin.

@@ -93,7 +93,7 @@ function Nav() {
             <Github size={15} /> GitHub
           </a>
           <a className="btn btn--small btn--primary" href="#playground">
-            Try the demo <ArrowRight size={14} />
+            Try it live <ArrowRight size={14} />
           </a>
           <button
             type="button"
@@ -122,7 +122,7 @@ function Nav() {
             href="#playground"
             onClick={() => setOpen(false)}
           >
-            Try the playground <ArrowRight size={15} />
+            Try it live <ArrowRight size={15} />
           </a>
         </div>
       ) : null}
@@ -137,7 +137,7 @@ function Hero() {
       <div className="container hero__inner">
         <div className="hero__copy">
           <span className="hero__badge" data-reveal>
-            <span className="pulse-dot" /> Runtime LoRA hot-swapping · Qwen2.5 · 4-bit NF4
+            <span className="pulse-dot" /> Live playground · Groq API · Runtime LoRA stack
           </span>
 
           <h1 data-reveal>
@@ -148,14 +148,14 @@ function Hero() {
           </h1>
 
           <p className="hero__lede" data-reveal>
-            Omni-LoRA keeps a single 4-bit Qwen2.5-7B resident and swaps lightweight adapters at
-            runtime. Executive, pirate, or bestie — the voice changes, the 14 GB checkpoint never
-            reloads.
+            Omni-LoRA decouples who answers from what the model knows. The repo runs one frozen
+            4-bit backbone with hot-swapped LoRA adapters. The live playground streams the same
+            three personas from Groq — no GPU required.
           </p>
 
           <div className="hero__actions" data-reveal>
             <a className="btn btn--primary" href="#playground">
-              <Sparkles size={16} /> Try the playground
+              <Sparkles size={16} /> Try it live
             </a>
             <a className="btn btn--ghost" href={REPO} target="_blank" rel="noreferrer">
               <Github size={16} /> Star on GitHub
@@ -169,7 +169,7 @@ function Hero() {
             <span className="dot-sep" />
             <span>MIT licensed</span>
             <span className="dot-sep" />
-            <span>No GPU needed for the demo</span>
+            <span>No GPU needed to try it</span>
           </div>
 
           <dl className="hero__stats" data-reveal>
@@ -233,12 +233,12 @@ function Roadmap() {
           label="Roadmap"
           title={
             <>
-              A proof of concept
+              A working system
               <br />
               <span className="serif">with a next chapter.</span>
             </>
           }
-          copy="The core mechanism works. These are the pieces that turn it into a deployable service."
+          copy="The hosted playground is live. These are the pieces that turn the self-hosted LoRA stack into a multi-tenant service."
         />
         <div className="roadmap" data-reveal>
           {items.map((item, index) => (
@@ -284,8 +284,8 @@ function Footer() {
           <div className="footer__brand">
             <Logo />
             <p>
-              Multi-persona inference from a single quantized backbone. Built as a systems
-              proof-of-concept for efficient PEFT deployment.
+              Multi-persona inference from a single quantized backbone, with a live hosted
+              playground and a self-hosted LoRA stack.
             </p>
           </div>
 
@@ -316,10 +316,10 @@ function Footer() {
             <div>
               <span>Status</span>
               <span className="footer__status">
-                <i /> Demo online
+                <i /> Live on Groq
               </span>
-              <span className="footer__muted">Static site · Vercel</span>
-              <span className="footer__muted">Inference · GPU host</span>
+              <span className="footer__muted">Edge proxy · Vercel</span>
+              <span className="footer__muted">LoRA stack · GPU host</span>
             </div>
           </div>
         </div>
@@ -331,7 +331,7 @@ function Footer() {
             <a href="https://github.com/arnavked" target="_blank" rel="noreferrer">
               @arnavked
             </a>
-            . Playground responses are simulated.
+            . Hosted playground runs live on Groq.
           </span>
         </div>
       </div>

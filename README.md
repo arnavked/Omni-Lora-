@@ -1,15 +1,77 @@
 # Omni-LoRA Assistant
 
-**One base model. Every personality.** Omni-LoRA keeps a single 4-bit quantized Qwen2.5-7B resident and hot-swaps lightweight LoRA adapters at runtime — Executive, Pirate, and Bestie — without reloading the 14 GB checkpoint.
+**One base model. Every personality.** Omni-LoRA is a multi-persona inference stack: a self-hosted 4-bit Qwen2.5-7B with hot-swapped LoRA adapters, plus a live hosted playground that streams real completions from the Groq API.
 
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![PEFT](https://img.shields.io/badge/PEFT-LoRA-8b5cf6)](https://huggingface.co/docs/peft)
 [![Quantization](https://img.shields.io/badge/Quantization-4--bit%20NF4-22d3ee)](https://huggingface.co/docs/bitsandbytes)
+[![Groq](https://img.shields.io/badge/Live%20inference-Groq-f55036)](https://groq.com/)
 [![Vercel](https://img.shields.io/badge/Web-Vercel-000000?logo=vercel)](https://vercel.com/)
 [![License](https://img.shields.io/badge/License-MIT-34d399)](LICENSE)
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/arnavked/Omni-Lora-/blob/main/Omni_Lora.ipynb)
 
-[**Web showcase**](#-web-showcase--vercel) · [**Run in Colab**](https://colab.research.google.com/github/arnavked/Omni-Lora-/blob/main/Omni_Lora.ipynb) · [**Report an issue**](https://github.com/arnavked/Omni-Lora-/issues)
+[**Live playground**](#live-playground-groq) · [**Run in Colab**](https://colab.research.google.com/github/arnavked/Omni-Lora-/blob/main/Omni_Lora.ipynb) · [**Report an issue**](https://github.com/arnavked/Omni-Lora-/issues)
+
+---
+
+## Two ways to run it
+
+| Path | What runs | Needs a GPU? |
+| --- | --- | --- |
+| **Hosted playground** (this site) | Vite front end + a Vercel edge function that streams from Groq with persona system prompts. | No |
+| **Self-hosted LoRA stack** (`app.py`, notebook) | One frozen 4-bit Qwen2.5-7B with three PEFT adapters, hot-swapped with `model.set_adapter()`. | Yes |
+
+The hosted path gives you a working product immediately. The self-hosted path demonstrates the adapter mechanism that gives the project its name.
+
+---
+
+## Live playground (Groq)
+
+The browser never sees an API key. Requests go to `/api/chat`, a Vercel Edge Function that:
+
+1. validates the persona, intent, and conversation history;
+2. attaches `GROQ_API_KEY` on the server;
+3. calls Groq's OpenAI-compatible chat completions API with `stream: true`;
+4. pipes the SSE stream back to the browser.
+
+The client parses the stream, renders Markdown and code blocks incrementally, and shows time-to-first-token, throughput, and completion tokens. Stop, retry, and error states are handled in the UI.
+
+### Environment variables
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `GROQ_API_KEY` | Yes | — | Server-side key. Never exposed to the browser. |
+| `GROQ_MODEL` | No | `llama-3.3-70b-versatile` | Any chat model available on your Groq account. |
+| `GROQ_BASE_URL` | No | `https://api.groq.com/openai/v1` | Point at a compatible gateway or a mock for testing. |
+
+Copy `.env.example` to `.env` for local development. On Vercel, add the same names in **Project → Settings → Environment Variables** and apply them to Production and Preview.
+
+### Local development
+
+```bash
+npm install
+cp .env.example .env      # then set GROQ_API_KEY
+npm run dev               # http://localhost:5173
+```
+
+`vite.config.ts` mounts the same `api/chat.ts` handler as dev middleware, so local streaming behaves like production without the Vercel CLI.
+
+### Production build
+
+```bash
+npm run build             # type-check + bundle to dist/
+npm run preview           # serve dist (front end only; /api needs Vercel)
+```
+
+### Deploy to Vercel
+
+1. Push the repo to GitHub.
+2. Open [vercel.com/new](https://vercel.com/new) and import the repository.
+3. Framework preset: **Vite** (pinned in `vercel.json`).
+4. Add `GROQ_API_KEY` under Environment Variables.
+5. Deploy. Vercel builds the site and deploys `api/chat.ts` as an Edge Function automatically.
+
+Every push to the production branch redeploys both the site and the function.
 
 ---
 
@@ -20,9 +82,7 @@ Serving multiple personalities usually means serving multiple fine-tuned checkpo
 - **One backbone.** Qwen2.5-7B is loaded once, frozen, and quantized to 4-bit NF4.
 - **Three adapters.** ~0.1% of parameters are trainable; each persona is a small set of LoRA weights.
 - **Runtime hot-swap.** `model.set_adapter(name)` changes behavior between requests. The base model stays in memory.
-- **Intent-aware decoding.** A lightweight intent check allocates 96–512 new tokens per request and selects the persona's sampling policy.
-
-This is a **systems proof-of-concept** for efficient PEFT deployment, not a production persona product. See [Limitations](#-limitations).
+- **Intent-aware decoding.** A lightweight intent check allocates 320–1,400 new tokens per request and selects the persona's sampling policy.
 
 ---
 
@@ -30,72 +90,69 @@ This is a **systems proof-of-concept** for efficient PEFT deployment, not a prod
 
 | Path | What it is |
 | --- | --- |
-| `app.py` | Standalone Gradio app: loads the model, attaches adapters, trains (optional), and serves the streaming UI. |
-| `Omni_Lora.ipynb` | Colab walkthrough. Uses the same engine and UI as `app.py`, step by step. |
-| `src/` | The Vercel-deployable Vite + React + TypeScript showcase with an interactive demo. |
-| `requirements.txt` | Python dependencies for inference and training. |
-| `vercel.json` | Explicit Vite build settings for Vercel. |
-
-> The browser demo is **simulated** so it works without a GPU. Real inference happens in `app.py` or the notebook.
+| `src/` | Vite + React + TypeScript front end with the live streaming playground. |
+| `api/chat.ts` | Edge Function: auth, validation, Groq SSE proxy, health endpoint. |
+| `app.py` | Standalone Gradio app: loads the 4-bit model, attaches adapters, trains (optional), serves the streaming UI. |
+| `Omni_Lora.ipynb` | Colab walkthrough that reuses the same engine and UI as `app.py`. |
+| `requirements.txt` | Python dependencies for the LoRA stack. |
+| `vercel.json` | Explicit Vite build settings; the edge function is zero-config. |
+| `.env.example` | Local environment template. |
 
 ---
 
 ## Architecture
 
+### Hosted path
+
 ```mermaid
-graph TD
-    subgraph Client["Client layer"]
-        User([User prompt]) --> UI[Gradio / web UI]
-    end
-
-    subgraph Orchestration["Orchestration layer"]
-        UI --> Processor{Request processor}
-        Processor -->|classify| Intent[Intent detector]
-        Processor -->|allocate| Budget[Token budget]
-        Intent --> Controller[Adapter controller]
-        Budget --> Controller
-    end
-
-    subgraph Inference["Inference engine"]
-        Controller -->|set_adapter| Active[Active LoRA adapter]
-        Base["Qwen2.5-7B<br/>4-bit NF4 · frozen"] -.->|backbone| Merged[Merged forward pass]
-        Active -.->|weights| Merged
-        Merged --> Stream[TextIteratorStreamer]
-    end
-
-    Stream -->|token stream| UI
+graph LR
+    Browser[Browser] -->|POST /api/chat| Edge[Vercel Edge Function]
+    Edge -->|Bearer key| Groq[Groq API]
+    Groq -->|SSE tokens| Edge
+    Edge -->|SSE tokens| Browser
 ```
 
-1. **Client** collects the prompt and the selected persona.
-2. **Orchestration** classifies intent, allocates a token budget, and selects the adapter.
-3. **Inference** runs the frozen backbone with the active adapter and streams tokens back without a model reload.
+### Self-hosted LoRA path
+
+```mermaid
+graph TD
+    User([User prompt]) --> UI[Gradio UI]
+    UI --> Processor{Request processor}
+    Processor -->|classify| Intent[Intent detector]
+    Processor -->|allocate| Budget[Token budget]
+    Intent --> Controller[Adapter controller]
+    Budget --> Controller
+    Controller -->|set_adapter| Active[Active LoRA adapter]
+    Base["Qwen2.5-7B<br/>4-bit NF4 · frozen"] -.->|backbone| Merged[Merged forward pass]
+    Active -.->|weights| Merged
+    Merged --> Stream[TextIteratorStreamer]
+    Stream -->|token stream| UI
+```
 
 ---
 
 ## Personas & decoding policy
 
-| Persona | Adapter | Voice | Decoding | Budget |
+| Persona | Adapter | Voice | Hosted decoding | Local decoding |
 | --- | --- | --- | --- | --- |
-| 🎩 Executive | `executive_mode` | Concise, decisive, legal-safe | Greedy (`do_sample=False`) | 96–512 tokens by intent |
-| 🏴‍☠️ Pirate | `pirate_mode` | Bold, nautical, theatrical | Sampled (temperature 0.6, top-p 0.92) | 96–512 tokens by intent |
-| 💬 Bestie | `bestie_mode` | Casual, friendly, Gen-Z | Sampled (temperature 0.6, top-p 0.92) | 96–512 tokens by intent |
+| 🎩 Executive | `executive_mode` | Concise, decisive, legal-safe | temperature 0.2, top-p 1.0 | Greedy (`do_sample=False`) |
+| 🏴‍☠️ Pirate | `pirate_mode` | Bold, nautical, theatrical | temperature 0.8, top-p 0.95 | Sampled (0.6, top-p 0.92) |
+| 💬 Bestie | `bestie_mode` | Casual, friendly, Gen-Z | temperature 0.8, top-p 0.95 | Sampled (0.6, top-p 0.92) |
 
-Intent mapping: `fact → 96`, `code → 256`, `general → 256`, `email → 512`.
+Hosted token budgets: `fact → 320`, `code → 1,400`, `email → 900`, `general → 900`.
 
 ---
 
-## Quickstart
+## Self-hosted LoRA stack
 
-### Option A — Google Colab (fastest)
+### Google Colab (fastest)
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/arnavked/Omni-Lora-/blob/main/Omni_Lora.ipynb)
-
-1. Open the notebook.
+1. Open [`Omni_Lora.ipynb`](https://colab.research.google.com/github/arnavked/Omni-Lora-/blob/main/Omni_Lora.ipynb).
 2. Set **Runtime → Change runtime type → T4 GPU**.
 3. Run the four cells. Training takes a few minutes on a 1% data slice.
 4. The last cell launches the Gradio UI with a shareable link.
 
-### Option B — Local GPU
+### Local GPU
 
 ```bash
 git clone https://github.com/arnavked/Omni-Lora-.git
@@ -133,44 +190,14 @@ Saved adapters live in `./adapters/<persona>/` and are loaded automatically on l
 
 ---
 
-## Web showcase → Vercel
-
-The `src/` app is a fully static Vite + React + TypeScript site with a persona playground, architecture diagram, metrics, quickstart, and FAQ. It is designed to deploy on Vercel in one import.
-
-```bash
-npm install
-npm run dev      # http://localhost:5173
-npm run build    # type-check + production bundle in dist/
-npm run preview  # preview the production build
-```
-
-### Deploy
-
-1. Push the repo to GitHub.
-2. Go to [vercel.com/new](https://vercel.com/new) and import `arnavked/Omni-Lora-`.
-3. Framework preset: **Vite** (already pinned in `vercel.json`).
-   - Build command: `npm run build`
-   - Output directory: `dist`
-4. Deploy. No environment variables are required.
-
-Or from the CLI:
-
-```bash
-npm i -g vercel
-vercel --prod
-```
-
-**Why the model doesn't run on Vercel:** Vercel serves the static front end and short-lived functions. CUDA inference needs a GPU host (Colab, a Hugging Face Space, RunPod, or your own server). The playground is intentionally client-side and labeled as simulated. To go live, point the playground at your GPU API (see the roadmap).
-
----
-
 ## Engineering notes
 
-- **Quantization** — 4-bit NF4 with double quantization via `bitsandbytes`; compute dtype is fp16. The quantized 7B model fits in under 6 GB of VRAM in practice, leaving headroom for activations and KV cache on a 16 GB T4/L4.
+- **Server-side keys.** `GROQ_API_KEY` is read only inside the edge function. It is never bundled into client code or sent to the browser.
+- **Streaming proxy.** The function returns `upstream.body` directly with `cache-control: no-transform` and `x-accel-buffering: no`, so tokens are not buffered.
+- **Validation.** Personas are whitelisted, message count and length are capped, and the last turn must be from the user.
+- **Quantization** — 4-bit NF4 with double quantization via `bitsandbytes`; compute dtype is fp16. The quantized 7B model fits in under 6 GB of VRAM in practice.
 - **Adapter switching** — PEFT keeps the backbone frozen. `set_adapter()` flips which adapter is active for the next forward pass; no checkpoint is reloaded or merged permanently.
-- **Streaming** — `TextIteratorStreamer` plus a background generation thread; the UI receives token-by-token updates.
-- **Training stability** — gradient checkpointing, input gradients enabled, batch size 1 with gradient accumulation, and per-adapter training in a single runtime session.
-- **Memory savings** — the >90% figure compares adapter tuning against full fine-tuning (which needs weights, gradients, and optimizer states). Treat it as a design target, not a benchmark; measure peak VRAM on your own hardware.
+- **Training stability** — gradient checkpointing, input gradients enabled, batch size 1 with gradient accumulation, per-adapter training in one runtime session.
 
 ---
 
@@ -178,46 +205,54 @@ vercel --prod
 
 ```text
 Omni-Lora-/
+├── api/
+│   └── chat.ts             # Edge Function: Groq SSE proxy + health
 ├── app.py                  # Gradio app + model/training engine
 ├── Omni_Lora.ipynb         # Colab walkthrough
 ├── requirements.txt
-├── index.html              # Vite entry (web showcase)
+├── .env.example
+├── index.html              # Vite entry
 ├── package.json
 ├── vercel.json
 ├── public/
-│   └── favicon.svg
+│   ├── favicon.svg
+│   ├── og.png
+│   └── robots.txt
 └── src/
     ├── App.tsx             # page composition
     ├── styles.css          # design system
     ├── components/
-    │   ├── Playground.tsx  # simulated persona playground
+    │   ├── Playground.tsx  # live streaming chat
     │   ├── Sections.tsx    # architecture, features, metrics, FAQ
     │   ├── StackVisual.tsx # hero model stack
     │   └── Icons.tsx
     └── lib/
-        └── personas.ts     # persona copy + demo response engine
+        ├── api.ts          # streaming client + SSE parser
+        └── personas.ts     # persona metadata, intents, budgets
 ```
 
 ---
 
 ## Limitations
 
-- **Demo ≠ model.** The web playground uses authored responses so it can run on Vercel. It does not call a model.
-- **Persona quality is a demo.** The notebook trains each adapter for one epoch on 1% of `openassistant-guanaco`. That is enough to prove hot-swapping, not to produce production personas.
-- **Single-request concurrency.** The Gradio queue runs one generation at a time; continuous batching is on the roadmap.
-- **No adapter persistence on the web.** The browser has no access to the GPU or the saved weights.
-- **Measure your own memory.** VRAM numbers depend on context length, batch size, and CUDA/driver versions.
+- **Hosted personas are prompt-conditioned.** They run on a production model, but fidelity comes from the system prompt, not from trained LoRA weights.
+- **The adapters are a demo.** The notebook trains each adapter for one epoch on 1% of `openassistant-guanaco`. That proves the mechanism; production adapters need curated data and evaluation.
+- **Groq rate limits.** Free and low-tier keys have request and token limits. The UI surfaces 429s and offers a retry.
+- **Single-request streaming.** The playground streams one completion at a time; the local Gradio queue also runs one generation at a time. Continuous batching is on the roadmap.
+- **Prompt-injection surface.** Chat input is user-controlled. Do not give the hosted endpoint tools or private data without adding moderation and authorization.
+- **Measure your own memory.** Local VRAM numbers depend on context length, batch size, and CUDA/driver versions.
 
 ---
 
 ## Roadmap
 
+- [x] Live hosted playground with streaming and error handling.
 - [ ] Persist and version adapters independently from the base checkpoint.
 - [ ] FastAPI inference service with per-persona routing.
 - [ ] Adapter marketplace / plugin loader.
+- [ ] Per-user rate limits and conversation storage.
 - [ ] Continuous batching for concurrent personas.
-- [ ] Per-adapter RLHF and evaluation harness.
-- [ ] Wire the web playground to a live GPU endpoint.
+- [ ] Per-adapter evaluation harness.
 
 ---
 

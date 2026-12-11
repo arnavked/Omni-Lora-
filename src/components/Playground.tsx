@@ -8,18 +8,25 @@ import {
   type ReactNode,
 } from "react";
 import {
-  chunkReply,
   detectIntent,
-  draftReply,
   PERSONAS,
   PERSONA_ORDER,
   TOKEN_BUDGET,
   type Intent,
   type PersonaId,
 } from "../lib/personas";
+import {
+  ApiError,
+  fetchHealth,
+  streamChat,
+  type ChatTurn,
+  type HealthInfo,
+  type TokenUsage,
+} from "../lib/api";
 import { Check, Copy, Refresh, Send, Sparkles, Square, Zap } from "./Icons";
 
 type Role = "user" | "assistant" | "system";
+type Phase = "idle" | "connecting" | "streaming";
 
 interface ChatMessage {
   id: string;
@@ -28,9 +35,29 @@ interface ChatMessage {
   persona?: PersonaId;
 }
 
+interface TurnStats {
+  ttftMs: number | null;
+  tokens: number | null;
+  tps: number | null;
+}
+
 const prefersReducedMotion = () =>
   typeof window !== "undefined" &&
   window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+function toTurns(messages: ChatMessage[]): ChatTurn[] {
+  return messages
+    .filter(
+      (message) =>
+        (message.role === "user" || message.role === "assistant") &&
+        message.content.trim().length > 0,
+    )
+    .slice(-14)
+    .map((message) => ({
+      role: message.role as "user" | "assistant",
+      content: message.content,
+    }));
+}
 
 function renderInline(text: string): ReactNode {
   const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
@@ -188,41 +215,45 @@ export default function Playground() {
   const [persona, setPersona] = useState<PersonaId>("executive_mode");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
-  const [isStreaming, setIsStreaming] = useState(false);
-  const [isThinking, setIsThinking] = useState(false);
+  const [phase, setPhase] = useState<Phase>("idle");
+  const [error, setError] = useState<string | null>(null);
   const [lastIntent, setLastIntent] = useState<Intent | null>(null);
+  const [stats, setStats] = useState<TurnStats | null>(null);
+  const [live, setLive] = useState<HealthInfo | null>(null);
   const [swap, setSwap] = useState<{ name: string; id: number } | null>(null);
 
   const scrollRef = useRef<HTMLDivElement>(null);
-  const intervalRef = useRef<number | null>(null);
-  const timeoutRefs = useRef<number[]>([]);
   const sequence = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
   const swapTimer = useRef<number | null>(null);
 
-  const clearTimers = useCallback(() => {
-    timeoutRefs.current.forEach((id) => window.clearTimeout(id));
-    timeoutRefs.current = [];
-    if (intervalRef.current !== null) {
-      window.clearInterval(intervalRef.current);
-      intervalRef.current = null;
-    }
-  }, []);
+  const busy = phase !== "idle";
+  const setupMissing = live !== null && !live.configured;
 
-  const stopStreaming = useCallback(() => {
-    clearTimers();
-    setIsStreaming(false);
-    setIsThinking(false);
-    setMessages((prev) =>
-      prev.filter((message) => !(message.role === "assistant" && !message.content.trim())),
-    );
-  }, [clearTimers]);
+  const stop = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setPhase("idle");
+  }, []);
 
   useEffect(() => {
     return () => {
-      clearTimers();
+      abortRef.current?.abort();
       if (swapTimer.current !== null) window.clearTimeout(swapTimer.current);
     };
-  }, [clearTimers]);
+  }, []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchHealth(controller.signal)
+      .then((info) => setLive(info))
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setLive({ ok: false, configured: false, model: "unknown" });
+        }
+      });
+    return () => controller.abort();
+  }, []);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -231,80 +262,132 @@ export default function Playground() {
       top: el.scrollHeight,
       behavior: prefersReducedMotion() ? "auto" : "smooth",
     });
-  }, [messages, isThinking]);
+  }, [messages, phase]);
+
+  const run = useCallback(async (history: ChatTurn[], personaId: PersonaId, intent: Intent) => {
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    const assistantId = `a-${(sequence.current += 1)}`;
+    setError(null);
+    setStats(null);
+    setPhase("connecting");
+    setMessages((prev) => [
+      ...prev,
+      { id: assistantId, role: "assistant", content: "", persona: personaId },
+    ]);
+
+    const startedAt = performance.now();
+    let firstTokenAt: number | null = null;
+    let full = "";
+    let usage: TokenUsage | null = null;
+
+    try {
+      const result = await streamChat({
+        persona: personaId,
+        intent,
+        messages: history,
+        signal: controller.signal,
+        onDelta: (delta) => {
+          if (firstTokenAt === null) {
+            firstTokenAt = performance.now();
+            setPhase("streaming");
+          }
+          full += delta;
+          setMessages((prev) =>
+            prev.map((message) =>
+              message.id === assistantId
+                ? { ...message, content: message.content + delta }
+                : message,
+            ),
+          );
+        },
+      });
+
+      usage = result.usage;
+      if (!full.trim()) {
+        throw new ApiError("The model returned an empty response. Try again.", 502);
+      }
+
+      const completionTokens =
+        usage?.completion_tokens ?? Math.max(1, Math.round(full.length / 4));
+      const elapsedMs = (firstTokenAt ?? performance.now()) - startedAt;
+      setStats({
+        ttftMs: firstTokenAt === null ? null : Math.round(firstTokenAt - startedAt),
+        tokens: completionTokens,
+        tps:
+          elapsedMs > 0
+            ? Math.round((completionTokens / elapsedMs) * 1000)
+            : null,
+      });
+    } catch (caught) {
+      const aborted = controller.signal.aborted;
+      setMessages((prev) =>
+        prev.filter((message) => message.id !== assistantId || message.content.trim().length > 0),
+      );
+
+      if (!aborted) {
+        const message =
+          caught instanceof ApiError
+            ? caught.message
+            : "Something went wrong reaching the server. Check your connection and try again.";
+        setError(message);
+      }
+    } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setPhase("idle");
+      }
+    }
+  }, []);
 
   const send = useCallback(
     (raw?: string) => {
-      if (isStreaming) {
-        stopStreaming();
+      if (busy) {
+        stop();
         return;
       }
 
       const text = (raw ?? input).trim();
-      if (!text) return;
+      if (!text || setupMissing) return;
 
-      clearTimers();
       const intent = detectIntent(text);
-      const reply = draftReply(persona, text, intent);
-      const chunks = chunkReply(reply);
-      const userId = `u-${(sequence.current += 1)}`;
-      const assistantId = `a-${(sequence.current += 1)}`;
+      const history: ChatTurn[] = [...toTurns(messages), { role: "user", content: text }];
 
       setLastIntent(intent);
-      setMessages((prev) => [...prev, { id: userId, role: "user", content: text }]);
       setInput("");
-      setIsStreaming(true);
-      setIsThinking(true);
-
-      const start = window.setTimeout(
-        () => {
-          setIsThinking(false);
-          setMessages((prev) => [
-            ...prev,
-            { id: assistantId, role: "assistant", content: "", persona },
-          ]);
-
-          let cursor = 0;
-          intervalRef.current = window.setInterval(
-            () => {
-              cursor += 1;
-              const next = chunks.slice(0, cursor).join("");
-              setMessages((prev) =>
-                prev.map((message) =>
-                  message.id === assistantId ? { ...message, content: next } : message,
-                ),
-              );
-              if (cursor >= chunks.length) {
-                if (intervalRef.current !== null) window.clearInterval(intervalRef.current);
-                intervalRef.current = null;
-                setIsStreaming(false);
-              }
-            },
-            prefersReducedMotion() ? 1 : 22,
-          );
-        },
-        prefersReducedMotion() ? 0 : 420 + Math.min(text.length * 4, 520),
-      );
-      timeoutRefs.current.push(start);
+      setMessages((prev) => [
+        ...prev,
+        { id: `u-${(sequence.current += 1)}`, role: "user", content: text },
+      ]);
+      void run(history, persona, intent);
     },
-    [clearTimers, input, isStreaming, persona, stopStreaming],
+    [busy, input, messages, persona, run, setupMissing, stop],
   );
+
+  const retry = useCallback(() => {
+    if (busy) return;
+    const history = toTurns(messages);
+    if (!history.length || history[history.length - 1].role !== "user") return;
+    const last = history[history.length - 1].content;
+    void run(history, persona, lastIntent ?? detectIntent(last));
+  }, [busy, lastIntent, messages, persona, run]);
 
   const selectPersona = (next: PersonaId) => {
     if (next === persona) return;
-    const wasStreaming = isStreaming;
+    const wasBusy = busy;
     const hadConversation = messages.length > 0;
-    stopStreaming();
+    stop();
     setPersona(next);
 
-    if (hadConversation || wasStreaming) {
+    if (hadConversation || wasBusy) {
       sequence.current += 1;
       setMessages((prev) => [
         ...prev,
         {
           id: `s-${sequence.current}`,
           role: "system",
-          content: `Adapter hot-swapped to ${PERSONAS[next].name} — base weights untouched.`,
+          content: `Persona switched to ${PERSONAS[next].name} — the next reply uses the ${PERSONAS[next].name.toLowerCase()} prompt.`,
         },
       ]);
       setSwap({ name: PERSONAS[next].name, id: sequence.current });
@@ -328,9 +411,11 @@ export default function Playground() {
   }, []);
 
   const clearChat = () => {
-    stopStreaming();
+    stop();
     setMessages([]);
     setLastIntent(null);
+    setStats(null);
+    setError(null);
     setInput("");
     setSwap(null);
   };
@@ -344,14 +429,25 @@ export default function Playground() {
 
   const active = PERSONAS[persona];
   const budget = lastIntent ? TOKEN_BUDGET[lastIntent] : null;
-  const assistantBusy = isStreaming || isThinking;
+  const canRetry = !busy && messages.some((message) => message.role === "user");
+
+  const statusLabel =
+    phase === "connecting"
+      ? "Connecting"
+      : phase === "streaming"
+        ? "Streaming"
+        : error
+          ? "Error"
+          : setupMissing
+            ? "Offline"
+            : "Live";
 
   return (
     <section className="section playground-section" id="playground">
       <div className="container">
         <div className="section-head">
           <span className="eyebrow">
-            <span className="eyebrow__dot" /> 01 — Interactive playground
+            <span className="eyebrow__dot" /> 01 — Live playground
           </span>
           <h2>
             Talk to three people.
@@ -359,8 +455,8 @@ export default function Playground() {
             <span className="serif">One model underneath.</span>
           </h2>
           <p>
-            Switch adapters mid-conversation and watch the voice change. Every request is routed,
-            budgeted and streamed exactly like the production pipeline.
+            Switch personas mid-conversation and watch the voice change. Every request is routed,
+            budgeted, and streamed live from the API — no keys in the browser.
           </p>
         </div>
 
@@ -368,57 +464,87 @@ export default function Playground() {
           <div className="chat-card">
             <div className="chat-card__head">
               <div className="chat-id">
-                <span className="chat-id__avatar" style={{ color: active.color, background: active.glow }}>
+                <span
+                  className="chat-id__avatar"
+                  style={{ color: active.color, background: active.glow }}
+                >
                   {active.name.charAt(0)}
                 </span>
                 <div>
                   <strong>{active.name}</strong>
                   <span className="chat-id__meta">
-                    {active.id} · <em style={{ color: active.color }}>adapter loaded</em>
+                    {active.id} ·{" "}
+                    <em style={{ color: setupMissing ? "#fbbf24" : active.color }}>
+                      {setupMissing ? "key not configured" : live ? "live" : "connecting"}
+                    </em>
                   </span>
                 </div>
               </div>
-              <span className={`chat-status ${assistantBusy ? "is-busy" : ""}`}>
-                <i /> {assistantBusy ? "Streaming" : "Idle"}
+              <span
+                className={`chat-status ${busy ? "is-busy" : ""} ${
+                  error || setupMissing ? "is-warn" : ""
+                }`}
+              >
+                <i /> {statusLabel}
               </span>
             </div>
 
-            <div className="chat-scroll" ref={scrollRef} aria-live="polite">
+            <div
+              className="chat-scroll"
+              ref={scrollRef}
+              role="log"
+              aria-live="polite"
+              aria-relevant="additions text"
+            >
               {messages.length === 0 ? (
                 <div className="chat-empty">
-                  <span className="chat-empty__icon" style={{ color: active.color, background: active.glow }}>
+                  <span
+                    className="chat-empty__icon"
+                    style={{ color: active.color, background: active.glow }}
+                  >
                     <Sparkles size={20} />
                   </span>
                   <p className="chat-empty__greeting">{active.greeting}</p>
                   <div className="prompt-chips">
                     {active.prompts.map((prompt) => (
-                      <button key={prompt} type="button" onClick={() => send(prompt)}>
+                      <button
+                        key={prompt}
+                        type="button"
+                        onClick={() => send(prompt)}
+                        disabled={setupMissing}
+                      >
                         {prompt}
                       </button>
                     ))}
                   </div>
                 </div>
               ) : (
-                <>
-                  {messages.map((message) => (
-                    <MessageRow key={message.id} message={message} />
-                  ))}
-                  {isThinking ? (
-                    <div className="msg-row is-assistant">
-                      <span
-                        className="msg-avatar"
-                        style={{ background: active.glow, color: active.color }}
-                      >
-                        <Sparkles size={15} />
-                      </span>
-                      <div className="msg-bubble assistant">
-                        <TypingDots />
-                      </div>
-                    </div>
-                  ) : null}
-                </>
+                messages.map((message) => <MessageRow key={message.id} message={message} />)
               )}
             </div>
+
+            {setupMissing ? (
+              <div className="chat-alert chat-alert--setup" role="status">
+                <div>
+                  <strong>Live API not configured</strong>
+                  <span>
+                    Add <code>GROQ_API_KEY</code> in your hosting environment, then redeploy.
+                  </span>
+                </div>
+              </div>
+            ) : error ? (
+              <div className="chat-alert chat-alert--error" role="alert">
+                <div>
+                  <strong>Request failed</strong>
+                  <span>{error}</span>
+                </div>
+                {canRetry ? (
+                  <button type="button" onClick={retry}>
+                    <Refresh size={12} /> Retry
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
 
             <div className="chat-input">
               <textarea
@@ -426,32 +552,44 @@ export default function Playground() {
                 onChange={(event) => setInput(event.target.value)}
                 onKeyDown={onKeyDown}
                 rows={1}
-                placeholder={`Message ${active.name}…`}
+                placeholder={
+                  setupMissing ? "Configure the API key to start chatting" : `Message ${active.name}…`
+                }
                 aria-label={`Message ${active.name}`}
                 spellCheck={false}
+                disabled={setupMissing}
               />
               <button
                 type="button"
-                className={`send-btn ${assistantBusy ? "is-stop" : ""}`}
+                className={`send-btn ${busy ? "is-stop" : ""}`}
                 onClick={() => send()}
-                aria-label={assistantBusy ? "Stop generating" : "Send message"}
+                disabled={!busy && (setupMissing || !input.trim())}
+                aria-label={busy ? "Stop generating" : "Send message"}
               >
-                {assistantBusy ? <Square size={16} /> : <Send size={17} />}
+                {busy ? <Square size={16} /> : <Send size={17} />}
               </button>
             </div>
+
             <div className="chat-foot">
-              <span>
+              <span className="chat-foot__hint">
                 <Zap size={12} /> Enter to send · Shift + Enter for a new line
               </span>
+              {stats ? (
+                <span className="chat-stats" aria-live="polite">
+                  {stats.ttftMs !== null ? `${stats.ttftMs} ms first token` : "streamed"}
+                  {stats.tps !== null ? ` · ${stats.tps} tok/s` : ""}
+                  {stats.tokens !== null ? ` · ${stats.tokens} tokens` : ""}
+                </span>
+              ) : null}
               <button type="button" onClick={clearChat} disabled={!messages.length}>
                 <Refresh size={12} /> Reset
               </button>
             </div>
           </div>
 
-          <aside className="chat-rail" aria-label="Adapter controls">
+          <aside className="chat-rail" aria-label="Persona controls">
             <div className="rail-block">
-              <span className="rail-label">Active adapter</span>
+              <span className="rail-label">Active persona</span>
               <div className="persona-tabs" role="tablist" aria-label="Choose persona">
                 {PERSONA_ORDER.map((id) => {
                   const item = PERSONAS[id];
@@ -482,33 +620,48 @@ export default function Playground() {
               <Refresh size={14} />
               <span>
                 {swap
-                  ? `Hot-swapped to ${swap.name} · weights in place`
-                  : "Hot-swap on adapter change"}
+                  ? `Routing to ${swap.name} · next reply`
+                  : "Switch personas any time"}
               </span>
             </div>
 
             <div className="rail-block">
-              <span className="rail-label">Live inference policy</span>
+              <span className="rail-label">Inference policy</span>
               <div className="policy-grid">
-                <PolicyStat label="Intent" value={lastIntent ?? "awaiting prompt"} accent={active.color} />
+                <PolicyStat
+                  label="Intent"
+                  value={lastIntent ?? "awaiting prompt"}
+                  accent={active.color}
+                />
                 <PolicyStat label="Max tokens" value={budget ? String(budget) : "—"} />
                 <PolicyStat label="Temperature" value={active.temperature.toFixed(1)} />
                 <PolicyStat label="Decoding" value={active.sampling} />
               </div>
               <p className="rail-note">
-                Intent detection picks the token budget; persona picks the sampling policy. No
-                prompt is re-tokenized against a new model.
+                Intent detection picks the token budget; the persona selects the system prompt and
+                sampling policy.
               </p>
             </div>
 
             <div className="rail-block rail-block--note">
-              <span className="rail-label">Demo mode</span>
+              <span className="rail-label">Live inference</span>
               <p>
-                Responses here are simulated in your browser. Real inference runs Qwen2.5-7B in
-                4-bit with three PEFT adapters on a GPU.
+                {live?.configured ? (
+                  <>
+                    Streaming from <b>{live.model}</b> through a server-side proxy. The API key
+                    never reaches the browser.
+                  </>
+                ) : live ? (
+                  <>
+                    Set <code>GROQ_API_KEY</code> to enable the playground. See the deploy tab in
+                    Quickstart.
+                  </>
+                ) : (
+                  <>Checking the inference endpoint…</>
+                )}
               </p>
               <a href="#quickstart" className="rail-link">
-                Run the real thing <span aria-hidden="true">→</span>
+                Setup &amp; deploy <span aria-hidden="true">→</span>
               </a>
             </div>
           </aside>
