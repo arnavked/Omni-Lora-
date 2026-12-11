@@ -41,7 +41,7 @@ The client parses the stream, renders Markdown and code blocks incrementally, an
 | Variable | Required | Default | Purpose |
 | --- | --- | --- | --- |
 | `GROQ_API_KEY` | Yes | — | Server-side key. Never exposed to the browser. |
-| `GROQ_MODEL` | No | `llama-3.3-70b-versatile` | Any chat model available on your Groq account. |
+| `GROQ_MODEL` | No | `openai/gpt-oss-120b` | Any chat model available on your Groq account. If the configured model is retired, the function falls back to an available one. |
 | `GROQ_BASE_URL` | No | `https://api.groq.com/openai/v1` | Point at a compatible gateway or a mock for testing. |
 
 Copy `.env.example` to `.env` for local development. On Vercel, add the same names in **Project → Settings → Environment Variables** and apply them to Production and Preview.

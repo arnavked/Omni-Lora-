@@ -624,7 +624,7 @@ export function Quickstart() {
                     "# required",
                     "GROQ_API_KEY=gsk_...",
                     "# optional model override",
-                    "GROQ_MODEL=llama-3.3-70b-versatile",
+                    "GROQ_MODEL=openai/gpt-oss-120b",
                   ]}
                 />
                 <p className="start-note">
@@ -695,7 +695,7 @@ const FAQS = [
   },
   {
     q: "Which model does the playground use?",
-    a: "llama-3.3-70b-versatile by default. Set the GROQ_MODEL environment variable to any chat model available on your Groq account, then redeploy. The model id is resolved on the server, so no client code changes.",
+    a: "openai/gpt-oss-120b by default. Set the GROQ_MODEL environment variable to any chat model available on your Groq account, then redeploy. The model id is resolved on the server, so no client code changes. If a model is retired, the proxy detects the failure and retries with an available model.",
   },
   {
     q: "Can the inference server be deployed on Vercel?",

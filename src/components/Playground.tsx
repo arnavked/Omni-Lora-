@@ -305,6 +305,10 @@ export default function Playground() {
       });
 
       usage = result.usage;
+      if (result.model) {
+        const actualModel = result.model;
+        setLive((prev) => (prev ? { ...prev, model: actualModel } : prev));
+      }
       if (!full.trim()) {
         throw new ApiError("The model returned an empty response. Try again.", 502);
       }

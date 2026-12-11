@@ -20,8 +20,21 @@ interface ChatMessage {
   content: string;
 }
 
-const DEFAULT_MODEL = "llama-3.3-70b-versatile";
+/**
+ * Groq retires models on a schedule (llama-3.3-70b-versatile shut down for
+ * free/developer tiers on 2026-08-16). If the configured model disappears we
+ * ask Groq which models the key can actually reach and fall back to one of
+ * these, in order, so a deprecation does not take the site down.
+ */
+const DEFAULT_MODEL = "openai/gpt-oss-120b";
+const FALLBACK_MODELS = [
+  "openai/gpt-oss-120b",
+  "openai/gpt-oss-20b",
+  "qwen/qwen3.8-27b",
+  "llama-3.1-8b-instant",
+];
 const DEFAULT_BASE_URL = "https://api.groq.com/openai/v1";
+const MODEL_CACHE_MS = 10 * 60_000;
 
 const MAX_MESSAGES = 16;
 const MAX_MESSAGE_CHARS = 6000;
@@ -101,10 +114,64 @@ function resolveModel(): string {
   return (process.env.GROQ_MODEL ?? "").trim() || DEFAULT_MODEL;
 }
 
-function resolveEndpoint(): string {
-  const base = (process.env.GROQ_BASE_URL ?? "").trim() || DEFAULT_BASE_URL;
-  return `${base.replace(/\/+$/, "")}/chat/completions`;
+function resolveBase(): string {
+  return ((process.env.GROQ_BASE_URL ?? "").trim() || DEFAULT_BASE_URL).replace(/\/+$/, "");
 }
+
+function resolveEndpoint(): string {
+  return `${resolveBase()}/chat/completions`;
+}
+
+/** Model discovered at runtime after a deprecation, cached per instance. */
+let discoveredModel: string | null = null;
+
+/** Model list from GET /models, cached briefly to avoid a call per request. */
+let modelsCache: { at: number; ids: string[] } | null = null;
+
+function effectiveModel(): string {
+  return discoveredModel ?? resolveModel();
+}
+
+function isChatModel(id: string): boolean {
+  return !/whisper|orpheus|tts|prompt-guard|safeguard|embed|moderation/i.test(id);
+}
+
+async function listModels(apiKey: string): Promise<string[]> {
+  const now = Date.now();
+  if (modelsCache && now - modelsCache.at < MODEL_CACHE_MS) return modelsCache.ids;
+
+  try {
+    const response = await fetch(`${resolveBase()}/models`, {
+      headers: { authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!response.ok) return modelsCache?.ids ?? [];
+
+    const payload = (await response.json()) as { data?: Array<{ id?: unknown }> };
+    const ids = (payload.data ?? [])
+      .map((item) => (typeof item?.id === "string" ? item.id : ""))
+      .filter((id) => id.length > 0 && isChatModel(id));
+
+    if (ids.length) modelsCache = { at: now, ids };
+    return ids;
+  } catch {
+    return modelsCache?.ids ?? [];
+  }
+}
+
+function pickFallback(available: string[], exclude: string): string | null {
+  if (!available.length) return null;
+  for (const candidate of FALLBACK_MODELS) {
+    if (candidate !== exclude && available.includes(candidate)) return candidate;
+  }
+  const other = available.find((id) => id !== exclude);
+  return other ?? null;
+}
+
+function supportsReasoning(id: string): boolean {
+  return /^openai\/gpt-oss-(120b|20b)$/.test(id);
+}
+
 
 function isPersona(value: unknown): value is PersonaId {
   return (
@@ -137,7 +204,12 @@ function normalizeHistory(raw: unknown): ChatMessage[] | null {
   return turns;
 }
 
-function upstreamErrorMessage(status: number, model: string, raw: string): string {
+function upstreamErrorMessage(
+  status: number,
+  model: string,
+  raw: string,
+  available: string[] = [],
+): string {
   if (status === 401 || status === 403) {
     return "Groq rejected the API key. Check GROQ_API_KEY in your environment.";
   }
@@ -145,7 +217,10 @@ function upstreamErrorMessage(status: number, model: string, raw: string): strin
     return "Groq rate limit reached. Wait a few seconds and retry.";
   }
   if (status === 404) {
-    return `Model "${model}" is not available on this account. Set GROQ_MODEL to a supported model.`;
+    const list = available.slice(0, 5).join(", ");
+    return list
+      ? `Model "${model}" is not available on this account. Available: ${list}. Set GROQ_MODEL to one of them.`
+      : `Model "${model}" is not available on this account. Set GROQ_MODEL to a supported model.`;
   }
 
   try {
@@ -164,13 +239,11 @@ export default async function handler(request: Request): Promise<Response> {
     return new Response(null, { status: 204 });
   }
 
-  const model = resolveModel();
-
   if (request.method === "GET" || request.method === "HEAD") {
     return json({
       ok: true,
       configured: Boolean((process.env.GROQ_API_KEY ?? "").trim()),
-      model,
+      model: effectiveModel(),
       budgets: MAX_TOKENS,
     });
   }
@@ -217,9 +290,11 @@ export default async function handler(request: Request): Promise<Response> {
   const maxTokens = MAX_TOKENS[intent];
   const { temperature, topP } = TEMPERATURE[persona];
 
-  let upstream: Response;
-  try {
-    upstream = await fetch(resolveEndpoint(), {
+  let model = effectiveModel();
+  let fallbackFrom: string | null = null;
+
+  const callUpstream = (modelId: string) =>
+    fetch(resolveEndpoint(), {
       method: "POST",
       headers: {
         authorization: `Bearer ${apiKey}`,
@@ -227,16 +302,21 @@ export default async function handler(request: Request): Promise<Response> {
         accept: "text/event-stream",
       },
       body: JSON.stringify({
-        model,
+        model: modelId,
         messages: [{ role: "system", content: PERSONA_PROMPTS[persona] }, ...history],
         temperature,
         top_p: topP,
         max_tokens: maxTokens,
         stream: true,
         stream_options: { include_usage: true },
+        ...(supportsReasoning(modelId) ? { reasoning_effort: "low" } : {}),
       }),
       signal: request.signal,
     });
+
+  let upstream: Response;
+  try {
+    upstream = await callUpstream(model);
   } catch {
     return json(
       { error: "Could not reach Groq. Check the network or GROQ_BASE_URL and retry." },
@@ -244,10 +324,34 @@ export default async function handler(request: Request): Promise<Response> {
     );
   }
 
+  // Deprecated model: find one this key can actually reach and retry once.
+  if (upstream.status === 404) {
+    await upstream.body?.cancel().catch(() => {});
+    const available = await listModels(apiKey);
+    const next = pickFallback(available, model);
+    if (next) {
+      fallbackFrom = model;
+      model = next;
+      try {
+        upstream = await callUpstream(model);
+      } catch {
+        return json(
+          { error: "Could not reach Groq. Check the network or GROQ_BASE_URL and retry." },
+          502,
+        );
+      }
+      if (upstream.ok) discoveredModel = model;
+    }
+  }
+
   if (!upstream.ok || !upstream.body) {
     const raw = await upstream.text().catch(() => "");
-    const message = upstreamErrorMessage(upstream.status, model, raw);
-    return json({ error: message, model }, upstream.status === 429 ? 429 : 502);
+    const available = upstream.status === 404 ? await listModels(apiKey) : [];
+    const message = upstreamErrorMessage(upstream.status, model, raw, available);
+    return json(
+      { error: message, model, ...(fallbackFrom ? { fallbackFrom } : {}) },
+      upstream.status === 429 ? 429 : 502,
+    );
   }
 
   return new Response(upstream.body, {
@@ -261,6 +365,7 @@ export default async function handler(request: Request): Promise<Response> {
       "x-omni-persona": persona,
       "x-omni-intent": intent,
       "x-omni-max-tokens": String(maxTokens),
+      ...(fallbackFrom ? { "x-omni-fallback-from": fallbackFrom } : {}),
     },
   });
 }
